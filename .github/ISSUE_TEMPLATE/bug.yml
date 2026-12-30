@@ -1,0 +1,29 @@
+name: Bug
+description: It compacted when it shouldn't have, didn't when it should have, or broke something
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      placeholder: anthropic/claude-opus-5-6
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: pi and pi-siesta versions
+      placeholder: pi 1.11.0, pi-siesta 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Your idleCompaction, compaction and cacheWarming settings, and other extensions
+      description: Leave out keys and tokens.

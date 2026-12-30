@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/compat";
+import {
+	createAgentSession,
+	DefaultResourceLoader,
+	type ExtensionFactory,
+	ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import siesta, { readConfig } from "./index.ts";
+
+const SUMMARY = "## Goal\nCached summary";
+const NATIVE = "## Goal\nNative summary";
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A real pi session on pi's faux provider, which simulates a prompt cache per session ID. */
+async function start(t: TestContext, options: { ttl?: number; longTtl?: number; env?: Record<string, string>; idleCompaction?: unknown; extra?: ExtensionFactory; cost?: number; contextWindow?: number } = {}) {
+	const dir = mkdtempSync(join(tmpdir(), "siesta-"));
+	const faux = fauxProvider({ provider: "faux" });
+	const rate = options.cost ?? 0;
+	const cost = { input: 5, output: rate, cacheRead: 0.5, cacheWrite: 6.25 };
+	const model = {
+		...faux.getModel(),
+		cost: options.cost === undefined ? faux.getModel().cost : cost,
+		contextWindow: options.contextWindow ?? 200_000,
+		promptCache: options.ttl ? { short: options.ttl, long: options.longTtl } : undefined,
+	};
+	const requests: { cached: boolean; roles: string[] }[] = [];
+	const state = { summary: SUMMARY };
+	faux.setResponses(
+		Array.from({ length: 20 }, () => (context, request) => {
+			const text = JSON.stringify(context.messages.at(-1));
+			const cached = request?.cacheRetention !== "none";
+			requests.push({ cached, roles: context.messages.map((message) => message.role) });
+			if (text.includes("checkpoint summary of this whole conversation")) return fauxAssistantMessage(state.summary);
+			return fauxAssistantMessage(cached ? "ok" : NATIVE);
+		}),
+	);
+	// Like pi's built-in providers, pass on the environment stored with the credential.
+	faux.provider.auth.apiKey!.resolve = async ({ credential }) => ({ auth: { apiKey: credential?.key }, env: credential?.env });
+	const credential = { type: "api_key", key: "test", env: options.env };
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ faux: credential }));
+	const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
+	modelRuntime.registerNativeProvider(faux.provider);
+	const settingsManager = SettingsManager.inMemory({
+		compaction: { keepRecentTokens: 1 },
+		idleCompaction: options.idleCompaction ?? { minTokens: 1000, idleMinutes: 0.005 },
+	} as object);
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: dir,
+		agentDir: dir,
+		settingsManager,
+		noSkills: true,
+		noContextFiles: true,
+		extensionFactories: [siesta, ...(options.extra ? [options.extra] : [])],
+	});
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({
+		cwd: dir,
+		agentDir: dir,
+		model,
+		modelRuntime,
+		settingsManager,
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(dir),
+	});
+	t.after(async () => {
+		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		session.dispose();
+	});
+	const errors: string[] = [];
+	const ui = { notify() {}, setStatus() {} } as never;
+	await session.bindExtensions({ uiContext: ui, mode: "rpc", onError: (error) => errors.push(error.error) });
+	const compactions = () => session.sessionManager.getEntries().filter((entry) => entry.type === "compaction");
+	return { session, requests, state, errors, compactions };
+}
+
+const LONG = "word ".repeat(4000);
+
+test("a warm cache is read for the summary, just before it expires", async (t) => {
+	const { session, requests, compactions, errors } = await start(t, { ttl: 1 });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(600);
+	assert.equal(compactions().length, 0);
+	await sleep(700);
+	const [compaction] = compactions();
+	assert.match(compaction.summary, /Cached summary/);
+	assert.ok(compaction.usage!.cacheRead > 4000, "summary request reads the conversation from the cache");
+	assert.equal(compaction.usage!.input, 0);
+	assert.ok(requests.every((request) => request.cached));
+	assert.deepEqual(errors, []);
+
+	await sleep(1200);
+	assert.equal(compactions().length, 1, "one compaction per idle stretch");
+	await session.prompt("next");
+	assert.ok(session.getContextUsage()!.tokens! < 4000);
+});
+
+test("the cache lifetime follows PI_CACHE_RETENTION stored with the provider", async (t) => {
+	const { session, compactions } = await start(t, { ttl: 1, longTtl: 2, env: { PI_CACHE_RETENTION: "long" } });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(1500);
+	assert.equal(compactions().length, 0);
+	await sleep(800);
+	assert.match(compactions()[0].summary, /Cached summary/);
+});
+
+test("without a declared cache lifetime, pi's summarizer runs after the idle time", async (t) => {
+	const { session, compactions } = await start(t);
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(600);
+	assert.match(compactions()[0].summary, /Native summary/);
+});
+
+test("a reply that is not a summary falls back to pi's summarizer and is still billed", async (t) => {
+	const { session, state, compactions } = await start(t, { ttl: 1 });
+	state.summary = "Sure, continuing the task!";
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(1300);
+	assert.match(compactions()[0].summary, /Native summary/);
+	assert.ok(session.sessionManager.getEntries().some((entry) => entry.type === "usage" && entry.kind === "idle_compaction"));
+});
+
+test("small conversations, and a large system prompt alone, are left alone", async (t) => {
+	const bigPrompt: ExtensionFactory = (pi) => {
+		pi.on("before_agent_start", (event) => {
+			event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, big: LONG };
+		});
+	};
+	const { session, compactions } = await start(t, { extra: bigPrompt });
+	await session.prompt("hi");
+	await session.prompt("short");
+	await sleep(600);
+	assert.ok(session.getContextUsage()!.tokens! > 5000);
+	assert.equal(compactions().length, 0);
+});
+
+test("by default, compacts only when resending later likely costs more", async (t) => {
+	const long = "word ".repeat(100_000); // 125k tokens
+	for (const [output, expected] of [[25, 1], [500, 0]]) {
+		const { session, compactions } = await start(t, {
+			ttl: 1,
+			cost: output,
+			idleCompaction: { idleMinutes: 0.005 },
+		});
+		await session.prompt(long);
+		await session.prompt("short");
+		await sleep(1300);
+		assert.equal(compactions().length, expected, `output at $${output}/M`);
+	}
+});
+
+test("a new message restarts the idle time, and /compact keeps pi's summarizer", async (t) => {
+	const { session, compactions } = await start(t, { ttl: 1 });
+	await session.prompt(LONG);
+	await sleep(600);
+	await session.prompt("short");
+	await sleep(600);
+	assert.equal(compactions().length, 0);
+	await session.compact();
+	assert.match(compactions()[0].summary, /Native summary/);
+});
+
+test("settings", async (t) => {
+	assert.deepEqual(readConfig({}), { enabled: true, minTokens: undefined, idleMs: 25 * 60_000 });
+	assert.equal(readConfig({ idleCompaction: false }).enabled, false);
+	assert.equal(readConfig({ compaction: { enabled: false } }).enabled, false);
+	assert.deepEqual(readConfig({ idleCompaction: { minTokens: -1, idleMinutes: "x" } }), readConfig({}));
+
+	const { session, compactions } = await start(t, { idleCompaction: false });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(500);
+	assert.equal(compactions().length, 0);
+});
