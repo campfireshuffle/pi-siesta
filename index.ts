@@ -1,4 +1,4 @@
-import { calculateCost, type Usage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, calculateCost, getCurrentSystemPrompt, type Usage } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
 	estimateTokens,
@@ -15,6 +15,8 @@ const MINUTE = 60_000;
 const CACHE_LEAD = 0.95;
 /** A timer this late means the computer slept. Skip, rather than compact in front of someone who just came back. */
 const MAX_LATE_MS = MINUTE;
+/** setTimeout fires at once above this. */
+const MAX_DELAY_MS = 2 ** 31 - 1;
 /** Assumed chance that someone comes back to a conversation left idle this long. A guess, not a measurement. */
 const RETURN_PROBABILITY = 0.5;
 /** Assumed output of a summary request, thinking included. */
@@ -140,8 +142,12 @@ function fileLists({ preparation, branchEntries }: SessionBeforeCompactEvent) {
 export default function siesta(pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	/** Set while our own compaction starts, so /compact and pi's automatic compaction stay untouched. */
-	let idleRun: { warmUntil: number; reasoning: Reasoning } | undefined;
-	/** False once a summary missed the cache, for example because another extension rewrites requests. */
+	let idleRun: { warm: boolean; reasoning: Reasoning } | undefined;
+	/** A summary request that was paid for, until pi saves its summary and cost. */
+	let unsaved: { reply: AssistantMessage; summary?: string } | undefined;
+	/** The system prompt of the last run. An extension can replace it without changing the session. */
+	let sentPrompt: string | undefined;
+	/** False once a summary missed the cache or was not usable, so that it is not paid for again. */
 	let cacheReadable = true;
 	let long = false;
 	/** Tells an arm() that waited for credentials whether a newer event replaced it. */
@@ -152,6 +158,25 @@ export default function siesta(pi: ExtensionAPI) {
 	function cancel() {
 		latest++;
 		clearTimeout(timer);
+	}
+
+	/** Whether repeating the last request can read the cache, and sends nothing that pi would hold back. */
+	function repeatable(ctx: ExtensionContext): boolean {
+		const { messages } = ctx.sessionManager.buildSessionProjection();
+		if (sentPrompt !== undefined && sentPrompt !== getCurrentSystemPrompt(convertToLlm(messages))) return false;
+		if (!pi.getSettings().images?.blockImages) return cacheReadable;
+		const hasImage = convertToLlm(messages).some(
+			({ content }) => Array.isArray(content) && content.some((block) => block.type === "image"),
+		);
+		return cacheReadable && !hasImage;
+	}
+
+	/** Records a summary request whose cost pi did not save, because its summary was not used. */
+	function settleCost(savedSummary?: string) {
+		const { reply, summary } = unsaved ?? {};
+		unsaved = undefined;
+		if (!reply?.usage.totalTokens || (summary && summary === savedSummary)) return;
+		pi.appendUsage({ kind: "idle_compaction", provider: reply.provider, model: reply.model, usage: reply.usage });
 	}
 
 	/** Not awaited, because pi waits for event handlers and a credential lookup can hang. */
@@ -180,7 +205,7 @@ export default function siesta(pi: ExtensionAPI) {
 			} catch {
 				// The session was replaced or disposed. An uncaught error here would end the process.
 			}
-		}, due - Date.now());
+		}, Math.min(due - Date.now(), MAX_DELAY_MS));
 		timer.unref();
 	}
 
@@ -191,9 +216,10 @@ export default function siesta(pi: ExtensionAPI) {
 		const now = Date.now();
 		if (now < next.dueAt) return start(ctx); // pi refreshed the cache meanwhile
 		if (now > next.dueAt + MAX_LATE_MS) return;
-		if (!worthCompacting(ctx, cacheReadable && now < next.warmUntil, long, minTokens)) return;
+		const warm = now < next.warmUntil && repeatable(ctx);
+		if (!worthCompacting(ctx, warm, long, minTokens)) return;
 
-		idleRun = next;
+		idleRun = { warm, reasoning: next.reasoning };
 		ctx.compact({
 			onComplete: ({ tokensBefore, estimatedTokensAfter = 0 }) => {
 				idleRun = undefined;
@@ -216,40 +242,47 @@ export default function siesta(pi: ExtensionAPI) {
 		start(ctx);
 	});
 	pi.on("session_shutdown", cancel);
+	pi.on("agent_start", (_event, ctx) => {
+		sentPrompt = ctx.getSystemPrompt();
+	});
+	pi.on("session_compact", (event) => settleCost(event.compactionEntry.summary));
+	pi.on("session_compact_failed", () => settleCost());
 
 	// Pi's summarizer sends the conversation as new text, which no cache holds. While the cache is warm, repeat the last
 	// request with the summary prompt added instead. Returning nothing hands over to pi's summarizer.
 	pi.on("session_before_compact", async (event, ctx) => {
 		const run = idleRun;
 		idleRun = undefined;
-		if (!run || !ctx.model || !cacheReadable || Date.now() >= run.warmUntil) return;
+		if (!run?.warm || !ctx.model) return;
 
 		const messages = convertToLlm(ctx.sessionManager.buildSessionProjection().messages);
 		messages.push({ role: "user", content: [{ type: "text", text: PROMPT }], timestamp: Date.now() });
 		const reply = await ctx.modelRegistry
 			.streamSimple(ctx.model, { messages }, {
 				reasoning: run.reasoning,
+				thinkingBudgets: pi.getSettings().thinkingBudgets,
 				sessionId: ctx.sessionManager.getSessionId(),
 				disableContinuation: true,
 				signal: event.signal,
 			})
 			.result();
+		unsaved = { reply };
 		if (event.signal.aborted) return { cancel: true };
+		if (reply.stopReason === "error") return;
 
 		const { input, cacheRead, cacheWrite } = reply.usage;
-		if (reply.stopReason !== "error") cacheReadable = cacheRead >= (input + cacheRead + cacheWrite) / 2;
 		const text = reply.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n").trim();
-		if (reply.stopReason !== "stop" || !text.includes("## Goal")) {
-			// The reply is not used, but it was paid for.
-			pi.appendUsage({ kind: "idle_compaction", provider: reply.provider, model: reply.model, usage: reply.usage });
-			return;
-		}
+		const usable = reply.stopReason === "stop" && text.includes("## Goal");
+		cacheReadable = usable && cacheRead >= (input + cacheRead + cacheWrite) / 2;
+		if (!usable) return;
 
 		const files = fileLists(event);
 		const list = (tag: string, paths: string[]) => (paths.length ? `\n\n<${tag}>\n${paths.join("\n")}\n</${tag}>` : "");
+		const summary = text + list("read-files", files.readFiles) + list("modified-files", files.modifiedFiles);
+		unsaved = { reply, summary };
 		return {
 			compaction: {
-				summary: text + list("read-files", files.readFiles) + list("modified-files", files.modifiedFiles),
+				summary,
 				firstKeptEntryId: event.preparation.firstKeptEntryId,
 				tokensBefore: event.preparation.tokensBefore,
 				usage: reply.usage,

@@ -40,14 +40,20 @@ A timer more than a minute late means the computer slept, so it does nothing: co
 Pi's summarizer sends the conversation as new text with caching off, so it always pays the full input price. The hook instead sends what the next turn would send, plus one user message:
 
 - **Messages:** `buildSessionProjection()` through `convertToLlm()`, which is how pi builds its own requests. System messages in the projection carry the prompt and tool declarations.
-- **Session ID and thinking level:** the same as the last request, since either can be part of the cache key.
+- **Session ID, thinking level and thinking budgets:** the same as the last request, since any of them can be part of the cache key.
 - **`disableContinuation`:** keeps the provider's conversation state untouched, as pi's cache refreshes do.
 
 No tool choice or output limit is set, because changing them can miss the cache.
 
-The hook returns nothing, which hands over to pi's summarizer, when the reply is an error, is cut off, calls a tool, or has no `## Goal` heading. The rejected request is recorded with `appendUsage()`, so its cost still counts.
+The cached path is skipped, and pi's summarizer runs instead, when:
 
-Requests changed by another extension's `context` or `before_provider_request` hook can miss the cache. If less than half the prompt was read from it, `cacheReadable` turns the cached path off until the model changes or the session restarts.
+- An extension replaced the system prompt, because pi applies that only while sending.
+- `images.blockImages` is on and the conversation has images, because repeating it would send them.
+- The reply is an error, is cut off, calls a tool, or has no `## Goal` heading.
+
+A request that was paid for but not used is recorded with `appendUsage()`, also when another extension replaces our summary or cancels the compaction.
+
+Requests changed by another extension's `context` or `before_provider_request` hook can miss the cache. If less than half the prompt was read from it, or the reply was not usable, `cacheReadable` turns the cached path off until the model changes or the session restarts.
 
 Only compactions started by the timer take this path. `/compact` and pi's automatic compaction are untouched.
 
@@ -77,4 +83,4 @@ The size minimum leaves out the system prompt and tools, because compaction can'
 
 ## Overhead
 
-After each run: one settings read, a short walk back to the last reply, and one timer, which never keeps pi from exiting. The conversation is only read when the timer fires.
+After each run: one settings read, a short walk back to the last reply, and one timer, which never keeps pi from exiting. The conversation is only read when the timer fires. In a session of 50,000 messages, the first took 0.14 ms and the second about 0.1 s, on a Mac.

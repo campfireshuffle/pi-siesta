@@ -19,7 +19,7 @@ const NATIVE = "## Goal\nNative summary";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A real pi session on pi's faux provider, which simulates a prompt cache per session ID. */
-async function start(t: TestContext, options: { ttl?: number; longTtl?: number; env?: Record<string, string>; idleCompaction?: unknown; extra?: ExtensionFactory; cost?: number; contextWindow?: number } = {}) {
+async function start(t: TestContext, options: { ttl?: number; longTtl?: number; env?: Record<string, string>; idleCompaction?: unknown; extra?: ExtensionFactory; settings?: object; cost?: number; contextWindow?: number } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "siesta-"));
 	const faux = fauxProvider({ provider: "faux" });
 	const rate = options.cost ?? 0;
@@ -30,14 +30,14 @@ async function start(t: TestContext, options: { ttl?: number; longTtl?: number; 
 		contextWindow: options.contextWindow ?? 200_000,
 		promptCache: options.ttl ? { short: options.ttl, long: options.longTtl } : undefined,
 	};
-	const requests: { cached: boolean; roles: string[] }[] = [];
+	const requests: { cached: boolean; images: boolean }[] = [];
 	const state = { summary: SUMMARY, delay: 0, hangAuth: () => {} };
 	faux.setResponses(
 		Array.from({ length: 20 }, () => async (context, request) => {
 			const text = JSON.stringify(context.messages.at(-1));
 			const cached = request?.cacheRetention !== "none";
 			if (state.delay) await sleep(state.delay);
-			requests.push({ cached, roles: context.messages.map((message) => message.role) });
+			requests.push({ cached, images: JSON.stringify(context.messages).includes('"image"') });
 			if (text.includes("checkpoint summary of this whole conversation")) return fauxAssistantMessage(state.summary);
 			return fauxAssistantMessage(cached ? "ok" : NATIVE);
 		}),
@@ -57,6 +57,7 @@ async function start(t: TestContext, options: { ttl?: number; longTtl?: number; 
 	modelRuntime.registerNativeProvider(faux.provider);
 	const settingsManager = SettingsManager.inMemory({
 		compaction: { keepRecentTokens: 1 },
+		...options.settings,
 		idleCompaction: options.idleCompaction ?? { minTokens: 1000, idleMinutes: 0.005 },
 	} as object);
 	const resourceLoader = new DefaultResourceLoader({
@@ -87,6 +88,14 @@ async function start(t: TestContext, options: { ttl?: number; longTtl?: number; 
 	const compactions = () => session.sessionManager.getEntries().filter((entry) => entry.type === "compaction");
 	return { session, requests, state, errors, compactions };
 }
+
+/** Summary requests paid for outside a saved compaction. */
+const recorded = (session: { sessionManager: SessionManager }) =>
+	session.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "idle_compaction").length;
+
+/** An 8×8 PNG. Pi drops images it cannot decode. */
+const RED_SQUARE =
+	"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
 
 const LONG = "word ".repeat(4000);
 
@@ -135,7 +144,12 @@ test("a reply that is not a summary falls back to pi's summarizer and is still b
 	await session.prompt("short");
 	await sleep(1300);
 	assert.match(compactions()[0].summary, /Native summary/);
-	assert.ok(session.sessionManager.getEntries().some((entry) => entry.type === "usage" && entry.kind === "idle_compaction"));
+	assert.equal(recorded(session), 1);
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(1300);
+	assert.equal(compactions().length, 2);
+	assert.equal(recorded(session), 1, "not tried and paid for again");
 });
 
 test("small conversations, and a large system prompt alone, are left alone", async (t) => {
@@ -176,6 +190,42 @@ test("a new message restarts the idle time, and /compact keeps pi's summarizer",
 	assert.equal(compactions().length, 0);
 	await session.compact();
 	assert.match(compactions()[0].summary, /Native summary/);
+});
+
+test("a summary that another extension replaces or cancels is still recorded", async (t) => {
+	for (const result of [{ cancel: true }, "replace"] as const) {
+		const other: ExtensionFactory = (pi) => {
+			pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) =>
+				result === "replace" ? { compaction: { summary: "Other", firstKeptEntryId, tokensBefore } } : result,
+			);
+		};
+		const { session } = await start(t, { ttl: 1, extra: other });
+		await session.prompt(LONG);
+		await session.prompt("short");
+		await sleep(1300);
+		assert.equal(recorded(session), 1);
+	}
+});
+
+test("blocked images are not sent", async (t) => {
+	const { session, requests, compactions } = await start(t, { ttl: 1, settings: { images: { blockImages: true } } });
+	await session.prompt(LONG, { images: [{ type: "image", data: RED_SQUARE, mimeType: "image/png" }] });
+	await session.prompt("short");
+	await sleep(1300);
+	assert.match(compactions()[0].summary, /Native summary/);
+	assert.ok(requests.every((request) => !request.images));
+});
+
+test("a system prompt replaced by an extension uses pi's summarizer", async (t) => {
+	const replace: ExtensionFactory = (pi) => {
+		pi.on("before_agent_start", (event) => ({ systemPrompt: `${event.systemPrompt}\nTalk like a pirate.` }));
+	};
+	const { session, compactions } = await start(t, { ttl: 1, extra: replace });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(1300);
+	assert.match(compactions()[0].summary, /Native summary/);
+	assert.equal(recorded(session), 0);
 });
 
 test("a credential lookup that hangs does not hold up the session", async (t) => {

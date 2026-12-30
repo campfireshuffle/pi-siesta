@@ -40,3 +40,8 @@ If your provider documents a lifetime, declare it in seconds in `~/.pi/agent/mod
 ```
 
 Pi will then also keep that cache warm when it expects that to pay off. Don't guess a lifetime: if it is too long, a summary can miss the cache and cost the full input price.
+
+## Limits
+
+- **Virtual models** are not compacted while idle.
+- **Extensions that write their own summaries**, such as `pi-vcc`: pi keeps the summary of the extension that loads last, so one of the two is wasted. Turn off one of them.
