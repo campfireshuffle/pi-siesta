@@ -1,0 +1,110 @@
+# Tests each new pi release and lists the results in one issue.
+name: Pi releases
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: pi-releases
+
+env:
+  LABEL: pi-compatibility
+
+jobs:
+  # Runs newly published packages, so it cannot write anything.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      result: ${{ steps.test.outcome }}
+    steps:
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(npm view @earendil-works/pi-coding-agent version)
+          [[ $version =~ ^[0-9A-Za-z.+-]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          body=$(gh issue list --label "$LABEL" --state all --limit 1 --json body --jq '.[0].body // ""')
+          # A release that failed is tested again every day, in case a fix was merged.
+          if [[ $GITHUB_EVENT_NAME == schedule ]] && grep -qF "| $version | ✅" <<< "$body"; then
+            echo "pi $version already passed"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.new
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.release.outputs.new
+        with:
+          node-version: 22
+      - name: Install
+        if: steps.release.outputs.new
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          npm ci --ignore-scripts
+          npm install --no-save --ignore-scripts "@earendil-works/pi-ai@$VERSION" "@earendil-works/pi-coding-agent@$VERSION"
+      - name: Test
+        id: test
+        if: steps.release.outputs.new
+        continue-on-error: true
+        run: npm run check && npm test
+
+  report:
+    needs: test
+    if: needs.test.outputs.result == 'success' || needs.test.outputs.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.test.outputs.version }}
+          RESULT: ${{ needs.test.outputs.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ $RESULT == success ]] && status="✅ Works" || status="❌ Fails"
+          issue=$(gh issue list --label "$LABEL" --state all --limit 1 --json number --jq '.[0].number // ""')
+          rows=""
+          if [[ $issue ]]; then
+            rows=$(gh issue view "$issue" --json body --jq .body | tr -d '\r' | grep -E '^\| [0-9]' || true)
+          fi
+          before=$(grep -F "| $VERSION |" <<< "$rows" || true)
+          {
+            echo "Every new [pi](https://pi.dev) release is tested against pi-siesta's \`main\` branch. A failing release is tested again daily, and gets a comment here."
+            echo
+            echo "| pi | Result | Tested | Details |"
+            echo "|---|---|---|---|"
+            echo "| $VERSION | $status | $(date -u +%F) | [Run]($RUN_URL) |"
+            grep -vF "| $VERSION |" <<< "$rows" || true
+          } > body.md
+
+          if [[ $issue ]]; then
+            gh issue edit "$issue" --body-file body.md
+          else
+            gh label create "$LABEL" --description "Test results for new pi releases" --color 0e8a16 --force
+            issue=$(basename "$(gh issue create --title "Pi release compatibility" --label "$LABEL" --assignee "$GITHUB_REPOSITORY_OWNER" --body-file body.md)")
+          fi
+
+          # Comment only when a result changes, so that a known failure stays quiet.
+          if [[ $RESULT == failure && $before != *❌* ]]; then
+            gh issue reopen "$issue" || true
+            gh issue comment "$issue" --body "❌ pi-siesta's tests fail on pi $VERSION. [See the run]($RUN_URL)."
+          elif [[ $RESULT == success && $before == *❌* ]]; then
+            gh issue comment "$issue" --body "✅ pi-siesta's tests pass on pi $VERSION again. [See the run]($RUN_URL)."
+          fi
