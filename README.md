@@ -1,6 +1,6 @@
 # pi-siesta
 
-**Claude Code's idle compaction, for [pi](https://pi.dev), on any provider.**
+**Idle compaction for [pi](https://pi.dev), done right.** Like Claude Code's, but on any provider, and only when it's likely to save you money.
 
 Step away from a long conversation and its prompt cache expires. Your next message then pays full price to resend everything. pi-siesta summarizes the conversation just before that happens, reading it from the cache while that is still cheap, so you come back to a short context.
 
