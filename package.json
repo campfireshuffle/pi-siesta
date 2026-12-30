@@ -1,7 +1,7 @@
 {
   "name": "pi-siesta",
   "version": "0.1.0",
-  "description": "Idle compaction for pi: summarizes a long conversation from the prompt cache, just before the cache expires",
+  "description": "Idle compaction for Pi, done right. Summarizes from the prompt cache just before it expires, and only when it's likely to save you money.",
   "type": "module",
   "keywords": [
     "pi-package",
