@@ -31,18 +31,26 @@ async function start(t: TestContext, options: { ttl?: number; longTtl?: number; 
 		promptCache: options.ttl ? { short: options.ttl, long: options.longTtl } : undefined,
 	};
 	const requests: { cached: boolean; roles: string[] }[] = [];
-	const state = { summary: SUMMARY };
+	const state = { summary: SUMMARY, delay: 0, hangAuth: () => {} };
 	faux.setResponses(
-		Array.from({ length: 20 }, () => (context, request) => {
+		Array.from({ length: 20 }, () => async (context, request) => {
 			const text = JSON.stringify(context.messages.at(-1));
 			const cached = request?.cacheRetention !== "none";
+			if (state.delay) await sleep(state.delay);
 			requests.push({ cached, roles: context.messages.map((message) => message.role) });
 			if (text.includes("checkpoint summary of this whole conversation")) return fauxAssistantMessage(state.summary);
 			return fauxAssistantMessage(cached ? "ok" : NATIVE);
 		}),
 	);
 	// Like pi's built-in providers, pass on the environment stored with the credential.
-	faux.provider.auth.apiKey!.resolve = async ({ credential }) => ({ auth: { apiKey: credential?.key }, env: credential?.env });
+	let hang = false;
+	faux.provider.auth.apiKey!.resolve = async ({ credential }) => {
+		if (hang) await new Promise(() => {});
+		return { auth: { apiKey: credential?.key }, env: credential?.env };
+	};
+	state.hangAuth = () => {
+		hang = true;
+	};
 	const credential = { type: "api_key", key: "test", env: options.env };
 	writeFileSync(join(dir, "auth.json"), JSON.stringify({ faux: credential }));
 	const modelRuntime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null });
@@ -168,6 +176,39 @@ test("a new message restarts the idle time, and /compact keeps pi's summarizer",
 	assert.equal(compactions().length, 0);
 	await session.compact();
 	assert.match(compactions()[0].summary, /Native summary/);
+});
+
+test("a credential lookup that hangs does not hold up the session", async (t) => {
+	const hangWhenDone: ExtensionFactory = (pi) => {
+		pi.on("agent_end", () => state.hangAuth());
+	};
+	const { session, state } = await start(t, { ttl: 1, extra: hangWhenDone });
+	const settled = await Promise.race([session.prompt("hi").then(() => true), sleep(1000)]);
+	assert.equal(settled, true);
+});
+
+test("a session disposed without a shutdown event does not crash the process", async (t) => {
+	const { session } = await start(t);
+	await session.prompt(LONG);
+	session.dispose();
+	await sleep(500); // an uncaught error in the timer would fail this test
+});
+
+test("an aborted turn restarts the idle time", async (t) => {
+	const { session, state, compactions } = await start(t, { idleCompaction: { minTokens: 1000, idleMinutes: 0.01 } });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await sleep(450);
+	state.delay = 100;
+	const aborted = session.prompt("rephrase");
+	await sleep(50);
+	await session.abort();
+	await aborted;
+	state.delay = 0;
+	await sleep(400);
+	assert.equal(compactions().length, 0);
+	await sleep(500);
+	assert.equal(compactions().length, 1);
 });
 
 test("settings", async (t) => {

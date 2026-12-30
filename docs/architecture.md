@@ -3,7 +3,7 @@
 The extension is one file, `index.ts`: one timer, and one hook that writes the summary. It uses only pi's public extension API.
 
 ```text
-agent_settled / session_start / model_select
+input / agent_settled / session_start / model_select
         │
         ▼
       arm() ── one timer, set to plan().dueAt
@@ -25,7 +25,7 @@ session_before_compact
 `plan()` works out the due time from the session each time, so no state goes stale when pi refreshes the cache or you move in the tree. The due time is the later of:
 
 - 95% of the cache lifetime after its last use. The last use is the latest assistant request, or pi's latest `cache_warm` usage entry after it.
-- `idleMinutes` after the last reply ended.
+- `idleMinutes` after the last message or run, including aborted and failed runs.
 
 Pi refreshes at 90% of the lifetime. At 95%, either a refresh has moved the due time, or pi has stopped warming and the cache is about to expire. Pi stops after about 30 idle minutes, or sooner when it expects to save less than $0.05.
 

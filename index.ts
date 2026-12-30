@@ -85,12 +85,12 @@ function lastRequest({ model, sessionManager }: ExtensionContext) {
 }
 
 /** When to compact, and until when the cache can still be read (0 if the model declares no cache lifetime). */
-function plan(ctx: ExtensionContext, idleMs: number, long: boolean) {
+function plan(ctx: ExtensionContext, idleMs: number, long: boolean, activeAt: number) {
 	const last = lastRequest(ctx);
 	if (!last) return undefined;
 	const ttlMs = (ctx.model?.promptCache?.[long ? "long" : "short"] ?? 0) * 1000;
 	return {
-		dueAt: Math.max(last.cacheUsedAt + ttlMs * CACHE_LEAD, last.endedAt + idleMs),
+		dueAt: Math.max(last.cacheUsedAt + ttlMs * CACHE_LEAD, Math.max(last.endedAt, activeAt) + idleMs),
 		warmUntil: ttlMs && last.cacheUsedAt + ttlMs,
 		reasoning: last.reasoning,
 	};
@@ -146,32 +146,50 @@ export default function siesta(pi: ExtensionAPI) {
 	let long = false;
 	/** Tells an arm() that waited for credentials whether a newer event replaced it. */
 	let latest = 0;
+	/** The last message or finished run, including aborted and failed runs. */
+	let activeAt = 0;
 
 	function cancel() {
 		latest++;
 		clearTimeout(timer);
 	}
 
+	/** Not awaited, because pi waits for event handlers and a credential lookup can hang. */
+	function start(ctx: ExtensionContext) {
+		arm(ctx).catch(() => {}); // the session was replaced while waiting
+	}
+
+	function restart(_event: unknown, ctx: ExtensionContext) {
+		activeAt = Date.now();
+		start(ctx);
+	}
+
 	async function arm(ctx: ExtensionContext) {
 		cancel();
 		const { enabled, idleMs } = readConfig(pi.getSettings());
-		if (!enabled || !ctx.hasUI || !plan(ctx, idleMs, long)) return;
+		if (!enabled || !ctx.hasUI || !plan(ctx, idleMs, long, activeAt)) return;
 		const own = latest;
 		const retention = await usesLongRetention(ctx);
 		if (own !== latest) return;
 		long = retention;
-		const due = plan(ctx, idleMs, long)?.dueAt;
+		const due = plan(ctx, idleMs, long, activeAt)?.dueAt;
 		if (due === undefined || due <= Date.now()) return;
-		timer = setTimeout(() => fire(ctx), due - Date.now());
+		timer = setTimeout(() => {
+			try {
+				fire(ctx);
+			} catch {
+				// The session was replaced or disposed. An uncaught error here would end the process.
+			}
+		}, due - Date.now());
 		timer.unref();
 	}
 
 	function fire(ctx: ExtensionContext) {
 		const { enabled, minTokens, idleMs } = readConfig(pi.getSettings());
-		const next = plan(ctx, idleMs, long);
+		const next = plan(ctx, idleMs, long, activeAt);
 		if (!enabled || !next || !ctx.isIdle() || ctx.hasPendingMessages()) return;
 		const now = Date.now();
-		if (now < next.dueAt) return void arm(ctx); // pi refreshed the cache meanwhile
+		if (now < next.dueAt) return start(ctx); // pi refreshed the cache meanwhile
 		if (now > next.dueAt + MAX_LATE_MS) return;
 		if (!worthCompacting(ctx, cacheReadable && now < next.warmUntil, long, minTokens)) return;
 
@@ -190,11 +208,12 @@ export default function siesta(pi: ExtensionAPI) {
 		});
 	}
 
-	pi.on("session_start", (_event, ctx) => arm(ctx));
-	pi.on("agent_settled", (_event, ctx) => arm(ctx));
+	pi.on("session_start", (_event, ctx) => start(ctx));
+	pi.on("agent_settled", restart);
+	pi.on("input", restart);
 	pi.on("model_select", (_event, ctx) => {
 		cacheReadable = true;
-		arm(ctx);
+		start(ctx);
 	});
 	pi.on("session_shutdown", cancel);
 
