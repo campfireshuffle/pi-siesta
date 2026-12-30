@@ -19,7 +19,7 @@ pi-siesta follows these, so you don't need to repeat them:
 
 | Pi setting | Effect on pi-siesta |
 |---|---|
-| `"cacheWarming": "idle"` (pi's default) | Pi can refresh the cache for up to 30 idle minutes. Compaction waits until it stops. |
+| `"cacheWarming": "idle"` (pi's default) | Pi can refresh the cache for up to 30 idle minutes, when it expects that to pay off. Compaction waits until it stops. On cheap models such as Haiku, pi doesn't, so the cache expires first. |
 | `"cacheWarming": "off"` or `"streaming"` | A 5-minute cache expires before the 25 minutes are up, so pi writes the summary at the normal input price. |
 | `PI_CACHE_RETENTION=long` | Claude's cache lasts an hour, and compaction runs after about 57 minutes. Anthropic charges more to write this cache. |
 
@@ -41,7 +41,9 @@ If your provider documents a lifetime, declare it in seconds in `~/.pi/agent/mod
 
 Pi will then also keep that cache warm when it expects that to pay off. Don't guess a lifetime: if it is too long, a summary can miss the cache and cost the full input price.
 
+**Codex** is worth declaring. Pi lists no lifetime for it, but in our one test, on `gpt-6-luna`, the cache was still there after 26 minutes.
+
 ## Limits
 
-- **Virtual models** are not compacted while idle.
+- **Virtual models**, which pick another model for each request, are not compacted while idle.
 - **Extensions that write their own summaries**, such as `pi-vcc`: pi keeps the summary of the extension that loads last, so one of the two is wasted. Turn off one of them.

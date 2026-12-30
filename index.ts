@@ -1,6 +1,7 @@
 import { type AssistantMessage, calculateCost, getCurrentSystemPrompt, type Usage } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
+	DEFAULT_COMPACTION_SETTINGS,
 	estimateTokens,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -10,11 +11,15 @@ import {
 
 type Reasoning = NonNullable<Parameters<ExtensionContext["modelRegistry"]["streamSimple"]>[2]>["reasoning"];
 
+type Messages = ReturnType<ExtensionContext["sessionManager"]["buildSessionProjection"]>["messages"];
+
 const MINUTE = 60_000;
 /** Compact at 95% of the cache lifetime: after pi's own cache refresh (90%), with time left to send the request. */
 const CACHE_LEAD = 0.95;
 /** A timer this late means the computer slept. Skip, rather than compact in front of someone who just came back. */
 const MAX_LATE_MS = MINUTE;
+/** Timers can fire slightly before the clock reaches their time. */
+const EARLY_MS = 100;
 /** setTimeout fires at once above this. */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 /** Assumed chance that someone comes back to a conversation left idle this long. A guess, not a measurement. */
@@ -104,14 +109,29 @@ async function usesLongRetention({ model, modelRegistry }: ExtensionContext): Pr
 	return ((auth && auth.env?.PI_CACHE_RETENTION) || process.env.PI_CACHE_RETENTION) === "long";
 }
 
+/** Tokens of recent messages that pi keeps as they are. It never cuts inside a message, so one huge message stays whole. */
+function keptTokens(conversation: Messages, limit: number): number {
+	let kept = 0;
+	for (const message of conversation.toReversed()) {
+		const tokens = estimateTokens(message);
+		if (kept + tokens < limit) kept += tokens;
+		else return message.role === "toolResult" ? kept : kept + tokens; // pi never starts the kept part at a tool result
+	}
+	return kept;
+}
+
 /** Whether the conversation is big enough, and compacting it now is likely cheaper than resending it later. */
-function worthCompacting(ctx: ExtensionContext, warm: boolean, long: boolean, minTokens?: number): boolean {
+function worthCompacting(ctx: ExtensionContext, warm: boolean, long: boolean, keepRecent: number, minTokens?: number) {
 	const { model } = ctx;
 	const total = ctx.getContextUsage()?.tokens;
 	if (!model || !total) return false;
 	const { messages } = ctx.sessionManager.buildSessionProjection();
+	const estimate = (some: Messages) => some.reduce((sum, message) => sum + estimateTokens(message), 0);
 	// A compaction cannot shrink the system prompt and tool declarations.
-	const fixed = messages.reduce((sum, message) => sum + (message.role === "system" ? estimateTokens(message) : 0), 0);
+	const fixed = estimate(messages.filter((message) => message.role === "system"));
+	const conversation = messages.filter((message) => message.role !== "system");
+	const kept = keptTokens(conversation, keepRecent);
+	if (kept > estimate(conversation) / 2) return false;
 	if (total - fixed < (minTokens ?? Math.min(200_000, model.contextWindow / 2))) return false;
 	if (minTokens !== undefined) return true; // an explicit size is the user's own cost decision
 
@@ -119,12 +139,13 @@ function worthCompacting(ctx: ExtensionContext, warm: boolean, long: boolean, mi
 		const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 		return calculateCost(model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost, ...tokens }).total;
 	};
+	// Only models with a declared cache lifetime reliably bill a resend as a cache write.
 	const resend = (tokens: number) =>
-		price(model.cost.cacheWrite ? { cacheWrite: tokens, cacheWrite1h: long ? tokens : 0 } : { input: tokens });
+		price(model.promptCache && model.cost.cacheWrite ? { cacheWrite: tokens, cacheWrite1h: long ? tokens : 0 } : { input: tokens });
 	const summary = warm
 		? price({ cacheRead: total, output: SUMMARY_TOKENS })
 		: price({ input: serializeConversation(convertToLlm(messages)).length / 4, output: SUMMARY_TOKENS });
-	const saved = resend(total) - resend(fixed + 20_000 + SUMMARY_TOKENS); // pi keeps 20k recent tokens by default
+	const saved = resend(total) - resend(fixed + kept + SUMMARY_TOKENS);
 	return summary === 0 || saved * RETURN_PROBABILITY > summary; // free models still answer faster with less context
 }
 
@@ -158,6 +179,12 @@ export default function siesta(pi: ExtensionAPI) {
 	function cancel() {
 		latest++;
 		clearTimeout(timer);
+	}
+
+	function keepRecentTokens({ model }: ExtensionContext): number {
+		const { compaction } = pi.getSettings();
+		const own = compaction?.modelOverrides?.[`${model?.provider}/${model?.id}`];
+		return own?.keepRecentTokens ?? compaction?.keepRecentTokens ?? DEFAULT_COMPACTION_SETTINGS.keepRecentTokens;
 	}
 
 	/** Whether repeating the last request can read the cache, and sends nothing that pi would hold back. */
@@ -214,10 +241,10 @@ export default function siesta(pi: ExtensionAPI) {
 		const next = plan(ctx, idleMs, long, activeAt);
 		if (!enabled || !next || !ctx.isIdle() || ctx.hasPendingMessages()) return;
 		const now = Date.now();
-		if (now < next.dueAt) return start(ctx); // pi refreshed the cache meanwhile
+		if (now < next.dueAt - EARLY_MS) return start(ctx); // pi refreshed the cache meanwhile
 		if (now > next.dueAt + MAX_LATE_MS) return;
 		const warm = now < next.warmUntil && repeatable(ctx);
-		if (!worthCompacting(ctx, warm, long, minTokens)) return;
+		if (!worthCompacting(ctx, warm, long, keepRecentTokens(ctx), minTokens)) return;
 
 		idleRun = { warm, reasoning: next.reasoning };
 		ctx.compact({

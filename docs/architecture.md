@@ -66,7 +66,7 @@ Only compactions started by the timer take this path. `/compact` and pi's automa
 ```
 
 - **0.5** is the assumed chance that you come back. It is a guess, not a measurement.
-- **Compacted context** is the system prompt and tools, 20,000 recent tokens, and 4,000 for the summary.
+- **Compacted context** is the system prompt and tools, the recent messages pi keeps (20,000 tokens by default), and 4,000 for the summary.
 - **Summary request** is a cache read of the whole context when warm, or the serialized conversation at input price when cold, plus 4,000 output tokens.
 
 Free models skip the check. So does an explicit `minTokens`.
@@ -78,6 +78,8 @@ Claude Opus 5.6 at list prices, with a warm cache and no system prompt counted:
 | 50K | $0.09 | $0.08 | never |
 | 100K | $0.10 | $0.33 | 30% |
 | 200K | $0.12 | $0.83 | 14% |
+
+Whatever the settings, nothing happens if pi would keep more than half of the conversation. Pi never cuts inside a message, so one huge recent message stays whole and compacting would save nothing.
 
 The size minimum leaves out the system prompt and tools, because compaction can't shrink them. Otherwise a session with many tools would compact after every pause.
 
