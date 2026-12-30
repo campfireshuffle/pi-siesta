@@ -78,14 +78,3 @@ The size minimum leaves out the system prompt and tools, because compaction can'
 ## Overhead
 
 After each run: one settings read, a short walk back to the last reply, and one timer, which never keeps pi from exiting. The conversation is only read when the timer fires.
-
-## Differences from Claude Code
-
-| | Claude Code | pi-siesta |
-|---|---|---|
-| Cache | Only on the one-hour cache | Any declared lifetime, or none |
-| Idle time | About 54 minutes | At least 25 minutes, then the end of pi's warming |
-| Minimum size | 200,000 tokens | 200,000 tokens, or half the window if smaller |
-| Cost check | None documented | Yes |
-
-Sources: Claude Code's [`idleCompaction` setting](https://code.claude.com/docs/en/settings-reference#idlecompaction) and [announcement](https://claude.com/changelog/claude-code-idle-compaction).
