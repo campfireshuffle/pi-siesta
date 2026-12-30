@@ -6,7 +6,7 @@ Step away from a long conversation and its prompt cache expires. Your next messa
 
 ## Install
 
-Requires pi 1.11 or newer. Every new pi release is [tested automatically](https://github.com/campfireshuffle/pi-siesta/issues/6).
+Requires pi 1.12 or newer. Every new pi release is [tested automatically](https://github.com/campfireshuffle/pi-siesta/issues/6).
 
 ```bash
 pi install git:github.com/campfireshuffle/pi-siesta

@@ -25,7 +25,7 @@ pi-siesta follows these, so you don't need to repeat them:
 
 ## Declare a cache lifetime
 
-The summary can only be read from the cache on models with a declared cache lifetime. In pi 1.11 those are the Claude models from Anthropic, GitHub Copilot and Radius. On other models, pi writes the summary at the normal input price after `idleMinutes`.
+The summary can only be read from the cache on models with a declared cache lifetime. In pi 1.12 those are the Claude models from Anthropic, GitHub Copilot and Radius. On other models, pi writes the summary at the normal input price after `idleMinutes`.
 
 If your provider documents a lifetime, declare it in seconds in `~/.pi/agent/models.json`:
 
