@@ -262,6 +262,21 @@ test("a system prompt replaced by an extension uses pi's summarizer", async (t) 
 	assert.equal(recorded(session), 0);
 });
 
+test("a prompt section added mid-session, such as a new AGENTS.md, still reads the cache", async (t) => {
+	let turn = 0;
+	const addSection: ExtensionFactory = (pi) => {
+		pi.on("before_agent_start", (event) => {
+			// Pi builds the prompt with "early" first, but the session records it last.
+			event.systemPromptOptions.sections = turn++ ? { early: "new", late: "old" } : { late: "old" };
+		});
+	};
+	const { session, compactions } = await start(t, { ttl: 2, extra: addSection });
+	await session.prompt(LONG);
+	await session.prompt("short");
+	await until(() => compactions().length > 0);
+	assert.match(compactions()[0].summary, /Cached summary/);
+});
+
 test("a credential lookup that hangs does not hold up the session", async (t) => {
 	const hangWhenDone: ExtensionFactory = (pi) => {
 		pi.on("agent_end", () => state.hangAuth());

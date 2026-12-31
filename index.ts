@@ -109,6 +109,9 @@ async function usesLongRetention({ model, modelRegistry }: ExtensionContext): Pr
 	return ((auth && auth.env?.PI_CACHE_RETENTION) || process.env.PI_CACHE_RETENTION) === "long";
 }
 
+/** Pi records a prompt section added mid-session last, but builds the prompt with it in its usual place. */
+const sortLines = (text: string) => text.split("\n").sort().join("\n");
+
 /** Tokens of recent messages that pi keeps as they are. It never cuts inside a message, so one huge message stays whole. */
 function keptTokens(conversation: Messages, limit: number): number {
 	let kept = 0;
@@ -190,7 +193,8 @@ export default function siesta(pi: ExtensionAPI) {
 	/** Whether repeating the last request can read the cache, and sends nothing that pi would hold back. */
 	function repeatable(ctx: ExtensionContext): boolean {
 		const { messages } = ctx.sessionManager.buildSessionProjection();
-		if (sentPrompt !== undefined && sentPrompt !== getCurrentSystemPrompt(convertToLlm(messages))) return false;
+		const recorded = getCurrentSystemPrompt(convertToLlm(messages));
+		if (sentPrompt !== undefined && sortLines(sentPrompt) !== sortLines(recorded)) return false;
 		if (!pi.getSettings().images?.blockImages) return cacheReadable;
 		const hasImage = convertToLlm(messages).some(
 			({ content }) => Array.isArray(content) && content.some((block) => block.type === "image"),
