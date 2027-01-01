@@ -34,3 +34,8 @@ The faux provider can't show whether a real provider accepts the cached prefix. 
 2. Start pi there with `pi -e /path/to/pi-siesta --model anthropic/claude-haiku-5-5`, and trust the folder.
 3. Paste a few thousand words, wait for the reply, then send one more short message.
 4. Wait about five minutes. In the session file, the `compaction` entry's `usage.cacheRead` should be close to `tokensBefore`.
+
+## Releasing
+
+1. In a pull request, set the version in `package.json` with `npm version <version> --no-git-tag-version` and add it to `CHANGELOG.md`.
+2. After merging, run `gh release create v<version>`. GitHub then tests it and publishes it to npm.
