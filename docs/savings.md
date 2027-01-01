@@ -1,38 +1,21 @@
 # Savings
 
-How much pi-siesta saves depends mostly on how big your conversations get. These numbers come from one heavy user's sessions, at list prices.
+We took 131 long Claude Opus sessions from one heavy user's logs and simulated their first week with and without pi-siesta, at list prices.
 
-## One real session
+| | Without | With | Saved |
+|---|---|---|---|
+| **Pi's default settings** | $7,183 | $5,381 | **$1,801 (25%)** |
 
-The chart in the README follows a Claude Opus 5.6 conversation that pi-siesta compacted from 275k to 82k tokens. Its owner came back almost 4 hours later.
+**Why it grows:** without compaction, a conversation keeps getting bigger, and every break long enough to lose the cache means paying to resend all of it. pi-siesta resets the size during those breaks.
 
-| | With pi-siesta | Without (estimated) |
-|---|---|---|
-| Summary | $0.24 | none |
-| After the first reply | $0.67 | $1.39 |
-| After 81 minutes | $3.50 | $6.65 |
+## When you'll save less
 
-"With" is what pi recorded. "Without" adds the 192k tokens that compaction removed back to every request, at the cache read or cache write price that request paid. The jump near the end is a second break that outlasted the cache. The chart stops where the longer conversation would have reached this user's automatic compaction limit.
+- **Short sessions:** pi-siesta leaves them alone. "Long" here means over about 240k tokens.
+- **A lower automatic compaction limit:** in 95 sessions that compacted at 367k tokens instead of pi's default of about 984k, it saved 5%.
+- **You don't come back:** the summary is wasted. That made 22 of the 131 sessions slightly more expensive, and they are counted above.
 
-## Many sessions
+## How we worked it out
 
-We also simulated 648 past sessions from December 2026, almost all on Claude Opus, with and without pi-siesta:
+The simulation replays each session's logged requests twice under the same rules, with pi-siesta switched on in one. It assumes you would have sent the same messages either way, and that a compaction leaves 82k tokens, as in a real one we measured.
 
-| Pi compacts by itself at | Sessions | Without | Saved | Likely range |
-|---|---|---|---|---|
-| **About 984k tokens** (pi's default for 1M models) | 507 | $9,975 | $2,092 (21%) | $1,357 to $2,912 |
-| **367k tokens** (a lower limit this user set) | 141 | $2,869 | $32 (1%) | $17 to $48 |
-
-- **A low automatic compaction limit does most of the same work.** If you set one, expect small savings.
-- **It doesn't always pay off.** pi-siesta compacted 77 of these sessions, and 27 of them would have cost more with it. Usually nobody came back, so the summary was wasted.
-- **Only cost is measured.** A summary also loses detail, and the simulation can't show that.
-
-## Method
-
-The simulation goes through each session's recorded requests twice under the same rules, once with pi-siesta's timing, size minimum and cost check. Request sizes, times and replies come from the log. It assumes:
-
-- 38k tokens of system prompt and tools, and 82k tokens left after an idle compaction, as in the session above.
-- 9,500 output tokens per summary, and $0.80 for each of pi's automatic compactions.
-- You would have sent the same messages either way.
-
-Without pi-siesta, the simulated total is within 3.3% of the cost pi recorded. The likely range covers 90% of 4,000 random resamples of the compacted sessions.
+Tested against the logs as they were, it came within 3.3% of the real cost. An extension had stopped pi from refreshing the cache in many of these sessions, so the numbers above assume normal refreshes. Savings varied a lot between sessions: resampling them gives a likely range of $1,233 to $2,407.

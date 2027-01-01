@@ -6,10 +6,10 @@ Step away from a long conversation and its prompt cache expires. Your next messa
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/savings-dark.svg">
-  <img alt="Total cost of a real session in the 81 minutes after a break: $3.50 with pi-siesta, and an estimated $6.65 without it." src="docs/images/savings-light.svg">
+  <img alt="Simulated total cost of 131 long sessions over their first week: $7,183 without pi-siesta and $5,381 with it." src="docs/images/savings-light.svg">
 </picture>
 
-In a simulation of 507 real sessions at pi's default compaction limit for 1M models, it cut the total cost by **about 21%**. If you already compact at a lower limit, expect much less. See [the numbers and method](docs/savings.md).
+Across 131 long sessions, that adds up to **25% saved in the first week**. [How we worked it out](docs/savings.md).
 
 ## Install
 
