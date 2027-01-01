@@ -9,7 +9,7 @@ Step away from a long conversation and its prompt cache expires. Your next messa
   <img alt="Simulated total cost of 131 long sessions over their first week: $7,183 without pi-siesta and $5,381 with it." src="docs/images/savings-light.svg">
 </picture>
 
-Across 131 long sessions, that adds up to **25% saved in the first week**. [How we worked it out](docs/savings.md).
+Simulated on 131 real long sessions, it saved **25% in the first week**. [How we worked it out](docs/savings.md).
 
 ## Install
 

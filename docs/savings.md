@@ -18,4 +18,4 @@ We took 131 long Claude Opus sessions from one heavy user's logs and simulated t
 
 The simulation replays each session's logged requests twice under the same rules, with pi-siesta switched on in one. It assumes you would have sent the same messages either way, and that a compaction leaves 82k tokens, as in a real one we measured.
 
-Tested against the logs as they were, it came within 3.3% of the real cost. An extension had stopped pi from refreshing the cache in many of these sessions, so the numbers above assume normal refreshes. Savings varied a lot between sessions: resampling them gives a likely range of $1,233 to $2,407.
+Tested against the logs as they were, it came within 3.3% of the real cost of all 648 sessions we had. An extension had stopped pi from refreshing the cache in many of these sessions, so the numbers above assume normal refreshes. Savings varied a lot between sessions: resampling them gives a likely range of $1,233 to $2,407.
