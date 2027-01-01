@@ -16,7 +16,7 @@ Simulated on 131 real long sessions, it saved **25% in the first week**. [How we
 Requires pi 1.12 or newer. Every new pi release is [tested automatically](https://github.com/campfireshuffle/pi-siesta/issues/6).
 
 ```bash
-pi install git:github.com/campfireshuffle/pi-siesta
+pi install npm:pi-siesta
 ```
 
 Restart pi or run `/reload`. There is nothing to set up.
