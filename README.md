@@ -19,6 +19,12 @@ Requires pi 1.12 or newer. Every new pi release is [tested automatically](https:
 pi install npm:pi-siesta
 ```
 
+Or install from GitHub:
+
+```bash
+pi install git:github.com/campfireshuffle/pi-siesta
+```
+
 Restart pi or run `/reload`. There is nothing to set up.
 
 ## Use
