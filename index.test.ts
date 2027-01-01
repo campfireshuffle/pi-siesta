@@ -124,6 +124,30 @@ test("a warm cache is read for the summary, just before it expires", async (t) =
 	assert.ok(session.getContextUsage()!.tokens! < 4000);
 });
 
+test("waits until pi stops refreshing the cache, then still reads it", async (t) => {
+	// A fake clock, because pi refreshes no cache that lasts 10 seconds or less.
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	const { session, compactions } = await start(t, {
+		ttl: 300,
+		cost: 25,
+		contextWindow: 1_000_000,
+		idleCompaction: { minTokens: 1000, idleMinutes: 25 },
+	});
+	await session.prompt(LONG.repeat(40)); // big enough for pi to find refreshing worth its cost
+	await session.prompt("short");
+	const refreshes = () => session.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "cache_warm");
+	let pi = session.cacheWarmingStatus?.state;
+	for (let seconds = 0; seconds < 3 * 3600 && !compactions().length; seconds += 5) {
+		pi = session.cacheWarmingStatus?.state;
+		t.mock.timers.tick(5000);
+		for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+	}
+	assert.ok(refreshes().length > 0, "pi refreshed the cache and recorded it");
+	assert.equal(compactions().length, 1);
+	assert.equal(pi, "inactive", "pi had stopped refreshing");
+	assert.match(compactions()[0].summary, /Cached summary/);
+});
+
 test("the cache lifetime follows PI_CACHE_RETENTION stored with the provider", async (t) => {
 	const { session, compactions } = await start(t, { ttl: 2, longTtl: 4, env: { PI_CACHE_RETENTION: "long" } });
 	await session.prompt(LONG);
