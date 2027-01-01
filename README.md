@@ -4,6 +4,13 @@
 
 Step away from a long conversation and its prompt cache expires. Your next message then pays full price to resend everything. pi-siesta summarizes the conversation just before that happens, reading it from the cache while that is still cheap, so you come back to a short context.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/savings-dark.svg">
+  <img alt="Simulated total cost of 131 long sessions over their first week: $7,183 without pi-siesta and $5,381 with it." src="docs/images/savings-light.svg">
+</picture>
+
+Simulated on 131 real long sessions, it saved **25% in the first week**. [How we worked it out](docs/savings.md).
+
 ## Install
 
 Requires pi 1.12 or newer. Every new pi release is [tested automatically](https://github.com/campfireshuffle/pi-siesta/issues/6).
@@ -36,6 +43,7 @@ Set `"idleCompaction": false` to turn it off. See [all settings](docs/settings.m
 
 ## More
 
+- [Savings](docs/savings.md)
 - [Comparison with other extensions](docs/comparison.md)
 - [How it works](docs/architecture.md)
 - [Contributing](CONTRIBUTING.md)
