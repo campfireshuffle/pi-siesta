@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Read the summary from the cache in sessions where the system prompt gained a section partway, for example after adding an `AGENTS.md`. These paid full price for it.
 
